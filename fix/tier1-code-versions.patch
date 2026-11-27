@@ -1,0 +1,78 @@
+diff --git a/profiler/src/ProfilerEngine/Datadog.Profiler.Native/ManagedCodeCache.cpp b/profiler/src/ProfilerEngine/Datadog.Profiler.Native/ManagedCodeCache.cpp
+index 3d1c66163..e4c3b0ecd 100644
+--- a/profiler/src/ProfilerEngine/Datadog.Profiler.Native/ManagedCodeCache.cpp
++++ b/profiler/src/ProfilerEngine/Datadog.Profiler.Native/ManagedCodeCache.cpp
+@@ -94,9 +94,19 @@ ManagedCodeCache::ManagedCodeCache(ICorProfilerInfo4* pProfilerInfo, MetricsRegi
+     : _profilerInfo(pProfilerInfo),
+       _lockFailureMetric(metricsRegistry.GetOrRegister<CounterMetric>("dotnet_managed_code_cache_lock_failures"))
+ {
++    if (FAILED(pProfilerInfo->QueryInterface(__uuidof(ICorProfilerInfo9), (void**)&_profilerInfo9)))
++    {
++        _profilerInfo9 = nullptr;
++    }
+ }
+ 
+-ManagedCodeCache::~ManagedCodeCache() = default;
++ManagedCodeCache::~ManagedCodeCache()
++{
++    if (_profilerInfo9 != nullptr)
++    {
++        _profilerInfo9->Release();
++    }
++}
+ 
+ bool ManagedCodeCache::Initialize()
+ {
+@@ -372,6 +382,40 @@ std::vector<CodeRange> ManagedCodeCache::GetCodeRanges(FunctionID functionId, bo
+     COR_PRF_CODE_INFO codeInfos[MAX_CODE_INFOS];
+     ULONG32 nbCodeInfos;
+ 
++    if (_profilerInfo9 != nullptr && !isDynamic)
++    {
++        constexpr ULONG32 MAX_CODE_STARTS = 16;
++        UINT_PTR codeStarts[MAX_CODE_STARTS];
++        ULONG32 nbCodeStarts = 0;
++        if (SUCCEEDED(_profilerInfo9->GetNativeCodeStartAddresses(functionId, 0, MAX_CODE_STARTS, &nbCodeStarts, codeStarts)))
++        {
++            for (ULONG32 j = 0; j < std::min(nbCodeStarts, MAX_CODE_STARTS); j++)
++            {
++                if (codeStarts[j] == 0 || GetFunctionInfoImpl(codeStarts[j]).has_value())
++                {
++                    continue;
++                }
++                if (FAILED(_profilerInfo9->GetCodeInfo4(codeStarts[j], MAX_CODE_INFOS, &nbCodeInfos, codeInfos)))
++                {
++                    continue;
++                }
++                for (ULONG32 i = 0; i < std::min<ULONG32>(nbCodeInfos, MAX_CODE_INFOS); i++)
++                {
++                    if (codeInfos[i].size == 0)
++                    {
++                        continue;
++                    }
++                    result.emplace_back(
++                        codeInfos[i].startAddress,
++                        codeInfos[i].startAddress + codeInfos[i].size - 1,
++                        functionId,
++                        isDynamic);
++                }
++            }
++            return result;
++        }
++    }
++
+     // For each code version of the function, there are at most 2 code ranges:
+     // hot and cold.
+     // For safety, we pass MAX_CODE_INFOS(8), even though we know it's 2.
+diff --git a/profiler/src/ProfilerEngine/Datadog.Profiler.Native/ManagedCodeCache.h b/profiler/src/ProfilerEngine/Datadog.Profiler.Native/ManagedCodeCache.h
+index 46c349aa2..90695bdc6 100644
+--- a/profiler/src/ProfilerEngine/Datadog.Profiler.Native/ManagedCodeCache.h
++++ b/profiler/src/ProfilerEngine/Datadog.Profiler.Native/ManagedCodeCache.h
+@@ -195,6 +195,7 @@ private:
+     
+     // Profiler interface (ICorProfilerInfo4 is available in .NET Framework 4.5+)
+     ICorProfilerInfo4* _profilerInfo;
++    ICorProfilerInfo9* _profilerInfo9 = nullptr;
+ 
+     // Counts how many times IsManaged failed to acquire a lock within the timeout
+     // (signal-handler read path backing off instead of blocking).

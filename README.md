@@ -101,3 +101,25 @@ Local builds of v3.55.0, `native-heavy` workload, counting SIGSEGV only:
 
 Profiles keep their depth: mean stack depth is 17.7 frames patched vs 17.8 unpatched for wall
 time, and 27.9 vs 28.1 for CPU.
+
+## Tier 1 code missing from the code cache
+
+`fix/tier1-code-versions.patch` applies to v3.59.0. On ARM64, `ManagedCodeCache::GetCodeRanges`
+calls `GetCodeInfo2(functionId)`, which returns only the default native code version (tier 0 or
+ReadyToRun). Tier 1 code is never added to the cache, so samples in it do not resolve and are
+dropped. The patch reads every native code version with
+`ICorProfilerInfo9::GetNativeCodeStartAddresses` (rejitId 0) and `GetCodeInfo4`.
+
+Our own service (not the app in this repo), only the profiler loaded, 13 minutes per variant.
+Values per minute, minutes 2 to 12:
+
+| Build | Managed CPU samples | Stack depth | Exception samples | Allocation samples |
+|---|---|---|---|---|
+| v3.59.0 | 8 | 2 | 0 | 0 to 3 |
+| v3.59.0, `DOTNET_TieredCompilation=0` | 717 | 71 | 409 | 1,784 |
+| v3.59.0 + patch | 652 | 61 | 412 | 1,781 |
+| PR #9340 | 9 | 2 | 0 | 0 to 1 |
+
+It is a test patch, not a full fix. It does not cover ReJIT code. It skips a code start that is
+already inside a cached range, which is wrong when collectible code is unloaded and its address is
+reused. It has no fallback to `GetCodeInfo2` when `GetCodeInfo4` fails.
